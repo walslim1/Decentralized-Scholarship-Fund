@@ -9,6 +9,8 @@
 (define-constant ERR-INSUFFICIENT-FUNDS (err u107))
 (define-constant ERR-INVALID-PROPOSAL (err u108))
 (define-constant ERR-VOTING-CLOSED (err u109))
+(define-constant ERR-CANNOT-DELEGATE-TO-SELF (err u110))
+(define-constant ERR-CIRCULAR-DELEGATION (err u111))
 
 (define-constant VOTING-PERIOD u144)
 (define-constant MIN-DONATION u1000000)
@@ -40,6 +42,8 @@
   { proposal-id: uint, voter: principal }
   { vote: bool }
 )
+
+(define-map delegations principal principal)
 
 (define-public (donate (amount uint))
   (begin
@@ -90,11 +94,51 @@
   )
 )
 
+(define-private (get-effective-voting-power (voter principal))
+  (let
+    (
+      (own-stake (default-to u0 (map-get? donors voter)))
+      (delegated-power (fold calculate-delegated-power (list voter) u0))
+    )
+    (+ own-stake delegated-power)
+  )
+)
+
+(define-private (calculate-delegated-power (delegator principal) (total uint))
+  (match (map-get? delegations delegator)
+    delegate (if (is-eq delegate tx-sender)
+      (+ total (default-to u0 (map-get? donors delegator)))
+      total
+    )
+    total
+  )
+)
+
+(define-public (delegate-voting-power (delegate principal))
+  (begin
+    (asserts! (not (is-eq tx-sender delegate)) ERR-CANNOT-DELEGATE-TO-SELF)
+    (asserts! (is-none (map-get? delegations delegate)) ERR-CIRCULAR-DELEGATION)
+    (asserts! (> (default-to u0 (map-get? donors tx-sender)) u0) ERR-NOT-AUTHORIZED)
+    
+    (map-set delegations tx-sender delegate)
+    (ok true)
+  )
+)
+
+(define-public (undelegate-voting-power)
+  (begin
+    (asserts! (is-some (map-get? delegations tx-sender)) ERR-NOT-AUTHORIZED)
+    (map-delete delegations tx-sender)
+    (ok true)
+  )
+)
+
 (define-public (vote (proposal-id uint) (vote-for bool))
   (let
     (
       (proposal (unwrap! (map-get? proposals proposal-id) ERR-PROPOSAL-NOT-FOUND))
       (voter-stake (default-to u0 (map-get? donors tx-sender)))
+      (effective-power (get-effective-voting-power tx-sender))
       (current-block stacks-block-height)
     )
     (asserts! (> voter-stake u0) ERR-NOT-AUTHORIZED)
@@ -104,8 +148,8 @@
     (map-set votes { proposal-id: proposal-id, voter: tx-sender } { vote: vote-for })
     
     (if vote-for
-      (map-set proposals proposal-id (merge proposal { votes-for: (+ (get votes-for proposal) voter-stake) }))
-      (map-set proposals proposal-id (merge proposal { votes-against: (+ (get votes-against proposal) voter-stake) }))
+      (map-set proposals proposal-id (merge proposal { votes-for: (+ (get votes-for proposal) effective-power) }))
+      (map-set proposals proposal-id (merge proposal { votes-against: (+ (get votes-against proposal) effective-power) }))
     )
     
     (ok true)
@@ -218,4 +262,12 @@
     
     (ok amount)
   )
+)
+
+(define-read-only (get-delegation (delegator principal))
+  (map-get? delegations delegator)
+)
+
+(define-read-only (get-voting-power (voter principal))
+  (ok (get-effective-voting-power voter))
 )
